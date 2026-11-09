@@ -4,10 +4,11 @@ An admin configures a URL that returns a JSON array of MCP servers::
 
     [{"key": "Asio", "name": "Asio", "url": "https://asio.example.com/mcp", "auth": "X-Api-Key header"}]
 
-Each entry becomes an MCP tool server connection that uses the MCP key
-database: ``key`` is both the connection ID and its Access Variable, and
-an ``"<Header-Name> header"`` auth value sends the user's key as
-``<Header-Name>: {{MCP_KEY}}`` (any other auth value sends it as a bearer token).
+Each entry becomes an MCP tool server connection with auth type "none" whose
+headers use ``{{MCP_KEY}}``, so the MCP key database supplies the key: ``key`` is
+both the connection ID and its Access Variable, and an ``"<Header-Name> header"``
+auth value sends the user's key as ``<Header-Name>: {{MCP_KEY}}`` (any other auth
+value sends ``Authorization: Bearer {{MCP_KEY}}``).
 
 Synced connections are marked with ``config.source == 'mcp_registry'``. A sync
 adds and updates them and removes ones the API no longer lists, while
@@ -24,12 +25,12 @@ import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL
 from open_webui.models.config import Config
-from open_webui.utils import mcp_key_db
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,10 @@ PRESERVED_CONFIG_FIELDS = ('enable', 'access_grants', 'function_name_filter_list
 
 # "X-Api-Key header" -> X-Api-Key
 HEADER_AUTH_RE = re.compile(r'^\s*([A-Za-z0-9!#$%&\'*+.^_`|~-]+)\s+header\s*$', re.IGNORECASE)
+
+# Synced connection names become "Hy<name> MCP".
+NAME_PREFIX = 'Hy'
+NAME_SUFFIX = ' MCP'
 
 # How often the loop wakes to check whether a sync is due.
 LOOP_TICK_SECONDS = 60
@@ -120,6 +125,41 @@ async def fetch_servers(settings: dict[str, Any]) -> list[dict[str, Any]]:
     return data
 
 
+def display_name(name: str) -> str:
+    """"Asio" -> "HyAsio MCP". Leaves a "Hy" prefix or " MCP" suffix the API already has."""
+    name = name.strip()
+    if not name.startswith(NAME_PREFIX):
+        name = NAME_PREFIX + name
+    if not name.endswith(NAME_SUFFIX):
+        name = name + NAME_SUFFIX
+    return name
+
+
+def normalize_url(url: str) -> str:
+    """Compare URLs ignoring case of scheme and host, default ports and a trailing slash."""
+    try:
+        parts = urlsplit(str(url or '').strip())
+    except ValueError:
+        return str(url or '').strip().rstrip('/').lower()
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or '').lower()
+    port = parts.port
+    if port and (scheme, port) not in (('http', 80), ('https', 443)):
+        host = f'{host}:{port}'
+    path = parts.path.rstrip('/')
+    query = f'?{parts.query}' if parts.query else ''
+    return f'{scheme}://{host}{path}{query}'
+
+
+def connection_url(connection: dict) -> str:
+    """The full URL a connection talks to (MCP connections keep it all in ``url``)."""
+    url = str(connection.get('url') or '')
+    path = str(connection.get('path') or '')
+    if connection.get('type', 'openapi') != 'mcp' and path and not path.startswith(('http://', 'https://')):
+        url = url.rstrip('/') + '/' + path.lstrip('/')
+    return url
+
+
 def build_connection(entry: Any) -> dict[str, Any] | None:
     """Turn one registry entry into an MCP connection, or None if it is unusable."""
     if not isinstance(entry, dict):
@@ -129,15 +169,16 @@ def build_connection(entry: Any) -> dict[str, Any] | None:
     if not key or not url:
         return None
 
+    # Auth is "None": the {{MCP_KEY}} header alone makes the key database
+    # supply the key and decide access.
     match = HEADER_AUTH_RE.match(str(entry.get('auth') or ''))
-    # No header named: the key database sends the key as a bearer token.
-    headers = {match.group(1): '{{MCP_KEY}}'} if match else None
+    headers = {match.group(1): '{{MCP_KEY}}'} if match else {'Authorization': 'Bearer {{MCP_KEY}}'}
 
     return {
         'type': 'mcp',
         'url': url,
         'path': '',
-        'auth_type': mcp_key_db.AUTH_TYPE,
+        'auth_type': 'none',
         'forward_cookies': False,
         'headers': headers,
         'key': '',
@@ -149,7 +190,7 @@ def build_connection(entry: Any) -> dict[str, Any] | None:
         },
         'info': {
             'id': key,
-            'name': str(entry.get('name') or key).strip(),
+            'name': display_name(str(entry.get('name') or key)),
             'description': str(entry.get('description') or '').strip(),
         },
     }
@@ -167,8 +208,13 @@ def merge_connections(existing: list[dict], entries: list[Any]) -> tuple[list[di
     previous = {(c.get('info') or {}).get('id'): c for c in existing if is_synced(c)}
     manual = [c for c in existing if not is_synced(c)]
     manual_ids = {(c.get('info') or {}).get('id') for c in manual if c.get('type') == 'mcp'}
+    # URL -> name of the connection already using it.
+    used_urls = {
+        normalize_url(connection_url(c)): (c.get('info') or {}).get('name') or (c.get('info') or {}).get('id') or ''
+        for c in manual
+    }
 
-    synced, seen, skipped = [], set(), []
+    synced, seen, skipped, duplicate_urls = [], set(), [], []
     for entry in entries:
         connection = build_connection(entry)
         if connection is None:
@@ -179,7 +225,13 @@ def merge_connections(existing: list[dict], entries: list[Any]) -> tuple[list[di
             # A hand-added connection with the same ID wins.
             skipped.append(server_id)
             continue
+        url = normalize_url(connection['url'])
+        if url in used_urls:
+            # Same server already connected, by hand or earlier in the API list.
+            duplicate_urls.append({'id': server_id, 'url': connection['url'], 'existing': used_urls[url]})
+            continue
         seen.add(server_id)
+        used_urls[url] = connection['info']['name']
 
         old_config = (previous.get(server_id) or {}).get('config') or {}
         for field in PRESERVED_CONFIG_FIELDS:
@@ -192,6 +244,7 @@ def merge_connections(existing: list[dict], entries: list[Any]) -> tuple[list[di
         'added': sorted(seen - previous.keys()),
         'removed': sorted(k for k in previous.keys() - seen if k),
         'skipped': [s for s in skipped if s],
+        'duplicate_urls': duplicate_urls,
     }
     return manual + synced, summary
 
@@ -224,11 +277,12 @@ async def sync(request, settings: dict[str, Any] | None = None) -> dict[str, Any
             }
         )
     log.info(
-        'MCP registry sync: %s server(s), added %s, removed %s, skipped %s',
+        'MCP registry sync: %s server(s), added %s, removed %s, skipped %s, duplicate URLs %s',
         summary['count'],
         summary['added'],
         summary['removed'],
         summary['skipped'],
+        [f"{d['id']} ({d['url']}, already used by {d['existing']})" for d in summary['duplicate_urls']],
     )
     return summary
 

@@ -111,7 +111,7 @@
 		<AdminSettingRow
 			label={$i18n.t('Enable MCP Key Database')}
 			description={$i18n.t(
-				'MCP connections using the "Key Database" auth type, or {{placeholder}} in a header, look up each user\'s API key here by email. Users only see a connection when the query returns a row whose variable matches its Access Variable.',
+				'MCP connections with {{placeholder}} in a header look up each user\'s API key here by email. Users only see a connection when the query returns a row whose variable matches its Access Variable.',
 				{ placeholder: '{{MCP_KEY}}' }
 			)}
 			let:labelId

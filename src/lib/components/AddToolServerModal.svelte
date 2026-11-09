@@ -298,6 +298,8 @@
 					id = data.info.id;
 				}
 
+				migrateKeyDbAuth();
+
 				toast.success($i18n.t('Import successful'));
 			} catch (error) {
 				toast.error($i18n.t('Please select a valid JSON file'));
@@ -509,7 +511,37 @@
 				await tick();
 				id = connection.info.id;
 			}
+
+			migrateKeyDbAuth();
 		}
+	};
+
+	// A {{MCP_KEY}} header is what makes a connection use the MCP key database.
+	$: usesKeyDb = /\{\{\s*MCP_KEY\s*\}\}/.test(headers ?? '');
+
+	// The "Key Database" auth type was removed: open such connections as auth None,
+	// adding the Bearer header it used to send when no header placed the key.
+	const migrateKeyDbAuth = () => {
+		if (auth_type !== 'external_db') return;
+		auth_type = 'none';
+
+		const name = accessVariable.trim();
+		const placesKey = (value: unknown) =>
+			typeof value === 'string' &&
+			(/\{\{\s*MCP_KEY\s*\}\}/.test(value) ||
+				(!!name && value.includes(`{{${name}}}`)) ||
+				(!!name && value.includes(`{{user.variables.${name}}}`)));
+
+		let parsed: Record<string, unknown> = {};
+		try {
+			parsed = headers ? JSON.parse(headers) : {};
+		} catch {
+			return;
+		}
+		if (!Object.values(parsed).some(placesKey)) {
+			parsed = { Authorization: 'Bearer {{MCP_KEY}}', ...parsed };
+		}
+		headers = JSON.stringify(parsed, null, 2);
 	};
 
 	$: if (show) {
@@ -813,7 +845,6 @@
 												{#if type === 'mcp'}
 													<option value="oauth_2.1">{$i18n.t('OAuth 2.1')}</option>
 													<option value="oauth_2.1_static">{$i18n.t('OAuth 2.1 (Static)')}</option>
-													<option value="external_db">{$i18n.t('Key Database')}</option>
 												{/if}
 											{/if}
 										</select>
@@ -837,13 +868,6 @@
 										{:else if auth_type === 'system_oauth'}
 											<div class={`text-xs self-center translate-y-[1px] text-gray-500`}>
 												{$i18n.t('Forwards system user OAuth access token to authenticate')}
-											</div>
-										{:else if auth_type === 'external_db'}
-											<div class={`text-xs self-center translate-y-[1px] text-gray-500`}>
-												{$i18n.t(
-													"Sends each user's key from the MCP key database as a Bearer token, or in a header that uses {{placeholder}} or the Access Variable. Only users with a key whose Server matches the Access Variable (or the connection ID) can use it.",
-													{ placeholder: '{{MCP_KEY}}' }
-												)}
 											</div>
 										{:else if auth_type === 'oauth_2.1'}
 											<div
@@ -1096,7 +1120,7 @@
 
 									<div class="flex-1">
 										<Tooltip
-											content={auth_type === 'external_db'
+											content={usesKeyDb
 												? $i18n.t(
 														'The Server value in the MCP key database that grants this connection. Only users with a key for it can access this connection. Reference the key in headers as {{placeholder}}.',
 														{ placeholder: `{{${accessVariable.trim() || 'NAME'}}}` }

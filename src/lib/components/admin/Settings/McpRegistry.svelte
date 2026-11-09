@@ -37,7 +37,12 @@
 	let config: McpRegistryConfig | null = null;
 	let saving = false;
 	let syncing = false;
-	let lastResult: { added: string[]; removed: string[]; skipped: string[] } | null = null;
+	let lastResult: {
+		added: string[];
+		removed: string[];
+		skipped: string[];
+		duplicate_urls?: { id: string; url: string; existing: string }[];
+	} | null = null;
 
 	// The saved header value is never sent to the browser; an empty field keeps it.
 	const payload = () => ({
@@ -105,7 +110,7 @@
 		<AdminSettingRow
 			label={$i18n.t('Sync MCP Servers from API')}
 			description={$i18n.t(
-				'Fetch a JSON list of MCP servers (key, name, url, auth) and keep them in the connections above. Each uses the MCP Key Database with its key as the Access Variable; "X-Api-Key header" auth sends the key as X-Api-Key: {{placeholder}}. Servers no longer listed are removed. Connections you add by hand are not changed.',
+				'Fetch a JSON list of MCP servers (key, name, url, auth) and keep them in the connections above. Each gets auth None, its key as the Access Variable, and a header with {{placeholder}} filled from the MCP Key Database, e.g. "X-Api-Key header" sends X-Api-Key: {{placeholder}}. Names become "Hy<name> MCP". Servers whose URL another connection already uses are skipped, and servers no longer listed are removed. Connections you add by hand are not changed.',
 				{ placeholder: '{{MCP_KEY}}' }
 			)}
 			let:labelId
@@ -214,6 +219,16 @@
 						<div class="mt-0.5">
 							{$i18n.t('Skipped (missing key or url, or same ID as a hand-added connection):')}
 							<span class="font-mono">{lastResult.skipped.join(', ')}</span>
+						</div>
+					{/if}
+					{#if lastResult.duplicate_urls?.length}
+						<div class="mt-0.5 text-amber-600 dark:text-amber-500">
+							{$i18n.t('Skipped, URL already used by another connection:')}
+							{#each lastResult.duplicate_urls as dup}
+								<div class="font-mono">
+									{dup.id} — {dup.url} ({$i18n.t('used by {{name}}', { name: dup.existing })})
+								</div>
+							{/each}
 						</div>
 					{/if}
 				{/if}
