@@ -147,6 +147,34 @@ async def has_access(
     return False
 
 
+def get_connection_access_variable(connection: dict) -> str:
+    """The connection's ``config.access_variable``, stripped, or '' when unset."""
+    access_variable = (connection.get('config') or {}).get('access_variable')
+    return access_variable.strip() if isinstance(access_variable, str) else ''
+
+
+async def has_connection_access_variable(user: UserModel, connection: dict) -> bool:
+    """
+    Whether the user holds what the connection's access variable requires,
+    ignoring access grants and the admin bypass.
+
+    - Key database connections → the database must return a key for the user
+    - Otherwise, with ``config.access_variable`` set → the user must have a
+      non-empty user variable with that name
+    - Neither → True
+    """
+    from open_webui.utils import mcp_key_db
+
+    if mcp_key_db.uses_key_db(connection):
+        return bool(await mcp_key_db.get_mcp_key(user, connection))
+
+    access_variable = get_connection_access_variable(connection)
+    if access_variable:
+        return bool(normalize_user_variables(user.variables).get(access_variable, '').strip())
+
+    return True
+
+
 async def has_connection_access(
     user: UserModel,
     connection: dict,
@@ -174,15 +202,10 @@ async def has_connection_access(
         return True
 
     config = connection.get('config') or {}
-
-    access_variable = config.get('access_variable')
-    access_variable = access_variable.strip() if isinstance(access_variable, str) else ''
-
+    access_variable = get_connection_access_variable(connection)
     uses_key_db = mcp_key_db.uses_key_db(connection)
-    if uses_key_db:
-        if not await mcp_key_db.get_mcp_key(user, connection):
-            return False
-    elif access_variable and not normalize_user_variables(user.variables).get(access_variable, '').strip():
+
+    if not await has_connection_access_variable(user, connection):
         return False
 
     access_grants = config.get('access_grants', [])

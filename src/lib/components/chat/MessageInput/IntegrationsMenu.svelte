@@ -54,6 +54,7 @@
 		meta?: { description?: string };
 		is_active?: boolean;
 		authenticated?: boolean;
+		access_denied?: boolean;
 		has_user_valves?: boolean;
 		[key: string]: any;
 	};
@@ -565,7 +566,11 @@
 											<!-- make it slighly darker and not clickable -->
 											<div class="absolute inset-0 opacity-50 rounded-xl cursor-pointer z-10"></div>
 										{/if}
-										<div class="flex-1 truncate">
+										<div
+											class="flex-1 truncate {tools?.[toolId]?.access_denied
+												? 'text-gray-400 dark:text-gray-500'
+												: ''}"
+										>
 											<div class="flex flex-1 gap-2 items-center">
 												<Tooltip
 													content={resolveLocalizedResource(
@@ -580,11 +585,15 @@
 													</div>
 												</Tooltip>
 												<Tooltip
-													content={resolveLocalizedResource(
-														tools?.[toolId],
-														$i18n.language,
-														'description'
-													)}
+													content={tools?.[toolId]?.access_denied
+														? $i18n.t(
+																"You don't have this server's Access Variable, so it may not work for you."
+															)
+														: resolveLocalizedResource(
+																tools?.[toolId],
+																$i18n.language,
+																'description'
+															)}
 													placement="top-start"
 												>
 													<div class=" truncate">

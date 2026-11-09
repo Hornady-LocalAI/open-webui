@@ -34,7 +34,9 @@ from open_webui.models.tools import (
 )
 from open_webui.utils.access_control import (
     filter_allowed_access_grants,
+    get_connection_access_variable,
     has_connection_access,
+    has_connection_access_variable,
     has_permission,
 )
 from open_webui.utils.auth import get_admin_user, get_verified_user
@@ -143,6 +145,7 @@ async def get_tools(
         )
 
     # MCP Tool Servers
+    admin_access_denied_ids: set[str] = set()
     for server in (await Config.get('tool_server.connections', [])) if ENABLE_TOOL_SERVERS else []:
         if server.get('type', 'openapi') == 'mcp' and (server.get('config') or {}).get('enable'):
             info = server.get('info') or {}
@@ -160,6 +163,16 @@ async def get_tools(
 
             tool_id = f'server:mcp:{info.get("id")}'
             server_connections[tool_id] = server
+
+            # Admins still see a connection whose Access Variable they don't
+            # hold, flagged so the UI can warn that it may not work for them.
+            access_denied = (
+                user.role == 'admin'
+                and bool(get_connection_access_variable(server))
+                and not await has_connection_access_variable(user, server)
+            )
+            if access_denied:
+                admin_access_denied_ids.add(tool_id)
 
             tools.append(
                 ToolUserResponse(
@@ -179,6 +192,7 @@ async def get_tools(
                             if auth_type in ('oauth_2.1', 'oauth_2.1_static')
                             else {}
                         ),
+                        **({'access_denied': True} if access_denied else {}),
                     }
                 )
             )
@@ -188,6 +202,7 @@ async def get_tools(
             tool
             for tool in tools
             if not str(tool.id).startswith('server:')
+            or str(tool.id) in admin_access_denied_ids
             or await has_connection_access(
                 user,
                 server_connections[str(tool.id)],
