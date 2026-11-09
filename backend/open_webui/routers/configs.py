@@ -11,7 +11,7 @@ from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, AIOHTTP_CLIENT_TIMEOUT, E
 from open_webui.events import EVENTS, publish_event
 from open_webui.models.config import Config
 from open_webui.models.oauth_sessions import OAuthSessions
-from open_webui.utils import mcp_key_db
+from open_webui.utils import mcp_key_db, mcp_registry
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.headers import bearer_auth_header, get_custom_headers
 from open_webui.utils.mcp.client import MCPClient
@@ -812,6 +812,81 @@ async def test_mcp_key_db_config(request: Request, form_data: McpKeyDbTestForm, 
     if settings['ENABLE_CONNECTION_STRING'] and settings['CONNECTION_STRING']:
         ignored = mcp_key_db.parse_connection_string(settings['CONNECTION_STRING'])[1]
     return {'email': email, 'servers': sorted(entitlements), 'ignored_options': ignored}
+
+
+############################
+# McpRegistryConfig
+############################
+
+# Replaces the saved registry header value sent to the browser.
+MCP_REGISTRY_SECRET_MASK = '********'
+
+
+class McpRegistryConfigForm(BaseModel):
+    ENABLE: bool = False
+    URL: str = ''
+    HEADER_NAME: str = 'X-Api-Key'
+    # None, empty or the mask keeps the saved value, so it never has to be sent back.
+    HEADER_VALUE: str | None = None
+    REFRESH_INTERVAL: int = 60
+    TIMEOUT: int = 15
+
+
+async def get_mcp_registry_response() -> dict:
+    settings = await mcp_registry.get_settings()
+    value_set = bool(settings.pop('HEADER_VALUE'))
+    return {**settings, 'HEADER_VALUE_SET': value_set}
+
+
+async def merge_mcp_registry_settings(form_data: McpRegistryConfigForm) -> dict:
+    saved = await mcp_registry.get_settings()
+    settings = form_data.model_dump()
+    if not settings['HEADER_VALUE'] or settings['HEADER_VALUE'] == MCP_REGISTRY_SECRET_MASK:
+        settings['HEADER_VALUE'] = saved['HEADER_VALUE']
+    settings['URL'] = settings['URL'].strip()
+    settings['HEADER_NAME'] = settings['HEADER_NAME'].strip()
+    settings['REFRESH_INTERVAL'] = max(settings['REFRESH_INTERVAL'], 0)
+    settings['TIMEOUT'] = min(max(settings['TIMEOUT'], 1), 120)
+    if settings['URL'] and not settings['URL'].lower().startswith(('http://', 'https://')):
+        raise HTTPException(status_code=400, detail='The registry URL must start with http:// or https://')
+    if settings['ENABLE'] and not settings['URL']:
+        raise HTTPException(status_code=400, detail='Enter the registry URL, or turn the registry off')
+    return settings
+
+
+@router.get('/mcp_registry')
+async def get_mcp_registry_config(request: Request, user=Depends(get_admin_user)):
+    return await get_mcp_registry_response()
+
+
+@router.post('/mcp_registry')
+async def set_mcp_registry_config(request: Request, form_data: McpRegistryConfigForm, user=Depends(get_admin_user)):
+    settings = await merge_mcp_registry_settings(form_data)
+    await Config.upsert({mcp_registry.CONFIG_KEYS[field]: value for field, value in settings.items()})
+    return await get_mcp_registry_response()
+
+
+@router.post('/mcp_registry/sync')
+async def sync_mcp_registry(request: Request, form_data: McpRegistryConfigForm, user=Depends(get_admin_user)):
+    """Save the settings, then fetch the registry and update the synced MCP connections now."""
+    if not ENABLE_TOOL_SERVERS:
+        raise HTTPException(status_code=403, detail='Tool servers are disabled')
+    settings = await merge_mcp_registry_settings(form_data)
+    await Config.upsert({mcp_registry.CONFIG_KEYS[field]: value for field, value in settings.items()})
+    try:
+        summary = await mcp_registry.sync(request, settings)
+    except mcp_registry.McpRegistryError as e:
+        raise HTTPException(status_code=400, detail=f'Sync failed: {e}')
+
+    await publish_event(
+        request,
+        EVENTS.CONFIG_TOOL_SERVERS_UPDATED,
+        actor=user,
+        subject_id='tool_server.connections',
+        subject_type='config',
+        data={'source': mcp_registry.SOURCE, 'count': summary['count']},
+    )
+    return {**summary, 'config': await get_mcp_registry_response()}
 
 
 ############################

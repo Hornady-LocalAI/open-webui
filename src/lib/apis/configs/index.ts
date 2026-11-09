@@ -720,6 +720,43 @@ export const testMcpKeyDbConfig = async (token: string, config: object) => {
 	return res;
 };
 
+const mcpRegistryRequest = async (token: string, path: string, method: string, body?: object) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/configs/mcp_registry${path}`, {
+		method,
+		headers: {
+			'Content-Type': 'application/json',
+			Authorization: `Bearer ${token}`
+		},
+		...(body ? { body: JSON.stringify(body) } : {})
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			console.error(err);
+			error = err.detail;
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const getMcpRegistryConfig = async (token: string) =>
+	mcpRegistryRequest(token, '', 'GET');
+
+export const setMcpRegistryConfig = async (token: string, config: object) =>
+	mcpRegistryRequest(token, '', 'POST', config);
+
+export const syncMcpRegistry = async (token: string, config: object) =>
+	mcpRegistryRequest(token, '/sync', 'POST', config);
+
 export const getModelsDefaults = async (token: string) => {
 	let error = null;
 

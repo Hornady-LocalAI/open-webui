@@ -26,6 +26,7 @@
 	import AddTerminalServerModal from '$lib/components/AddTerminalServerModal.svelte';
 	import ExternalKnowledge from './ExternalKnowledge.svelte';
 	import McpKeyDatabase from './McpKeyDatabase.svelte';
+	import McpRegistry from './McpRegistry.svelte';
 	import AdminSettingSection from './AdminSettingSection.svelte';
 	import AdminSettingRow from './AdminSettingRow.svelte';
 
@@ -236,6 +237,15 @@
 							{$i18n.t('Connect to your own OpenAPI compatible external tool servers.')}
 						</div>
 					</div>
+				</AdminSettingSection>
+
+				<AdminSettingSection title={$i18n.t('MCP Server Registry')}>
+					<McpRegistry
+						onSynced={async () => {
+							const res = await getToolServerConnections(localStorage.token).catch(() => null);
+							if (res) servers = res.TOOL_SERVER_CONNECTIONS as ToolServerConnection[];
+						}}
+					/>
 				</AdminSettingSection>
 
 				<AdminSettingSection title={$i18n.t('MCP Key Database')}>

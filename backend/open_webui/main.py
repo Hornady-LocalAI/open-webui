@@ -435,6 +435,14 @@ async def lifespan(app: FastAPI):
 
     app.state.scheduler_worker_loop = asyncio.create_task(scheduler_worker_loop(app))
 
+    if ENABLE_TOOL_SERVERS:
+        from types import SimpleNamespace
+
+        from open_webui.utils.mcp_registry import sync_loop as mcp_registry_sync_loop
+
+        # set_tool_servers only reads request.app, so a stand-in request is enough.
+        app.state.mcp_registry_sync_loop = asyncio.create_task(mcp_registry_sync_loop(SimpleNamespace(app=app)))
+
     if await Config.get('models.base_models_cache'):
         try:
             await get_all_models(
@@ -527,6 +535,8 @@ async def lifespan(app: FastAPI):
     app.state.periodic_usage_pool_cleanup.cancel()
     app.state.periodic_session_pool_cleanup.cancel()
     app.state.scheduler_worker_loop.cancel()
+    if hasattr(app.state, 'mcp_registry_sync_loop'):
+        app.state.mcp_registry_sync_loop.cancel()
 
     await publish_event(app, EVENTS.SYSTEM_SHUTDOWN_COMPLETED, source='system')
 
