@@ -244,6 +244,7 @@ type OllamaModelDetails = {
 type Settings = {
 	pinnedModels?: string[];
 	toolServers?: never[];
+	tools?: string[]; // default tool IDs selected on new chats
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;

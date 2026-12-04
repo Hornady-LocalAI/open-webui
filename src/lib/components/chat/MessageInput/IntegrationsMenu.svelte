@@ -18,6 +18,7 @@
 	} from '$lib/stores';
 
 	import { deleteOAuthSession } from '$lib/apis/auths';
+	import { updateUserSettings } from '$lib/apis/users';
 	import { getTools } from '$lib/apis/tools';
 	import { getSkills } from '$lib/apis/skills';
 	import {
@@ -267,6 +268,44 @@
 		} else {
 			selectedToolIds = selectedToolIds.filter((id) => id !== toolId);
 		}
+	};
+
+	// Default tools: the user's own list (settings.tools), selected on every new chat
+	$: savedDefaultToolIds = (($settings?.tools ?? []) as string[]).filter(
+		(id) => typeof id === 'string'
+	);
+	// Tools the user can use right now, from the unfiltered list (not the search results)
+	$: usableToolIds = new Set(
+		(($_tools ?? []) as IntegrationItem[]).filter((t) => !t.access_denied).map((t) => t.id)
+	);
+	// Direct servers are keyed by list index, so they are left out of saved defaults
+	$: currentDefaultCandidates = selectedToolIds.filter((id) => usableToolIds.has(id));
+	$: selectionMatchesDefaults =
+		savedDefaultToolIds.length > 0 &&
+		currentDefaultCandidates.length ===
+			savedDefaultToolIds.filter((id) => usableToolIds.has(id)).length &&
+		currentDefaultCandidates.every((id) => savedDefaultToolIds.includes(id));
+
+	let savingDefaultTools = false;
+
+	const saveDefaultTools = async (ids: string[] | null) => {
+		savingDefaultTools = true;
+		try {
+			const saved = await updateUserSettings(localStorage.token, { ui: { tools: ids } });
+			settings.set({ ...$settings, tools: saved?.ui?.tools ?? undefined });
+			toast.success(ids ? $i18n.t('Default tools saved') : $i18n.t('Default tools cleared'));
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			savingDefaultTools = false;
+		}
+	};
+
+	const saveSelectionAsDefaultTools = () => {
+		// Keep saved tools the user can't use right now, so they come back if access returns
+		const unavailable = savedDefaultToolIds.filter((id) => !usableToolIds.has(id));
+		const ids = [...new Set([...currentDefaultCandidates, ...unavailable])];
+		return saveDefaultTools(ids.length > 0 ? ids : null);
 	};
 
 	const toggleSkill = async (skillId: string) => {
@@ -664,6 +703,49 @@
 								{/each}
 							</div>
 						{/if}
+					</div>
+
+					<div
+						class="flex items-center justify-between gap-2 px-2 pt-1 mt-0.5 border-t border-gray-100 dark:border-gray-800 text-xs"
+					>
+						<div class="truncate text-gray-500">
+							{#if selectionMatchesDefaults}
+								{$i18n.t('Matches your defaults')}
+							{:else if savedDefaultToolIds.length > 0}
+								{$i18n.t('{{COUNT}} default tools', { COUNT: savedDefaultToolIds.length })}
+							{:else}
+								{$i18n.t('No default tools')}
+							{/if}
+						</div>
+
+						<div class="flex shrink-0 items-center gap-1">
+							{#if savedDefaultToolIds.length > 0}
+								<Tooltip content={$i18n.t('Stop selecting tools by default on new chats')}>
+									<button
+										class="px-1.5 py-0.5 rounded-lg text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50"
+										disabled={savingDefaultTools}
+										on:click={() => saveDefaultTools(null)}
+									>
+										{$i18n.t('Clear')}
+									</button>
+								</Tooltip>
+							{/if}
+							<Tooltip
+								content={$i18n.t(
+									'Select these tools on every new chat. Tools you lose access to are skipped.'
+								)}
+							>
+								<button
+									class="px-1.5 py-0.5 rounded-lg font-medium hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50"
+									disabled={savingDefaultTools ||
+										selectionMatchesDefaults ||
+										(currentDefaultCandidates.length === 0 && savedDefaultToolIds.length === 0)}
+									on:click={saveSelectionAsDefaultTools}
+								>
+									{$i18n.t('Save as default')}
+								</button>
+							</Tooltip>
+						</div>
 					</div>
 				</div>
 			{:else if tab === 'skills' && skills}

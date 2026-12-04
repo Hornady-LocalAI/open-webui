@@ -1094,7 +1094,9 @@
 		settingDefaults = new Promise<void>((resolve) => (resolveDefaults = resolve));
 
 		try {
-			if (!$tools) {
+			// With saved default tools, refetch so access lost since the last load
+			// (Access Variable, key database, grants) unselects them
+			if (!$tools || ($settings?.tools ?? []).length > 0) {
 				tools.set(await getTools(localStorage.token));
 			}
 			if (!$functions) {
@@ -1144,7 +1146,15 @@
 
 			const model = atSelectedModel ?? $models.find((m) => m.id === selectedModels[0]);
 			if (model) {
-				// Set Default Tools
+				// Set Default Tools: the model's defaults plus the user's own.
+				// The user's saved list is never modified here; tools they can no
+				// longer use (missing from $tools, access_denied, or signed out of
+				// OAuth) are just left unselected, and come back if access returns.
+				const userDefaultIds = (($settings?.tools ?? []) as string[]).filter((id) => {
+					const tool = (($tools ?? []) as any[]).find((t) => t.id === id);
+					return tool && !tool.access_denied && tool.authenticated !== false;
+				});
+
 				if (model?.info?.meta?.toolIds) {
 					const defaultIds = [
 						...new Set(
@@ -1169,11 +1179,11 @@
 							authed.push(id);
 						}
 					}
-					selectedToolIds = authed;
+					selectedToolIds = [...new Set([...authed, ...userDefaultIds])];
 					pendingOAuthTools = unauthed;
 					await continueOAuthRedirect();
-				} else if ($settings?.tools) {
-					selectedToolIds = $settings.tools;
+				} else if (userDefaultIds.length > 0) {
+					selectedToolIds = userDefaultIds;
 				} else {
 					selectedToolIds = selectedToolIds.filter((id) => !id.startsWith('direct_server:'));
 				}
